@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/andrea/hexagon/internal/auth"
 	"github.com/andrea/hexagon/internal/claudex"
+	"github.com/andrea/hexagon/internal/codeserver"
 	"github.com/andrea/hexagon/internal/config"
 	"github.com/andrea/hexagon/internal/github"
 	"github.com/andrea/hexagon/internal/gitops"
@@ -63,6 +65,7 @@ type testEnv struct {
 	editor        *fakeEditor
 	compose       *fakeCompose
 	vscode        *fakeVSCode
+	vscodeRelease *fakeVSCodeRelease
 	defaultImage  *fakeDefaultImage
 	// deps is what the running server was built from, so a test can rebuild it
 	// with an optional collaborator left out, and newSessions rebuilds the
@@ -133,6 +136,65 @@ func (f *fakeVSCode) Ensure(context.Context) (string, error) {
 		return "", f.err
 	}
 	return f.dir, nil
+}
+
+// fakeVSCodeRelease stands in for the release the settings page manages. An
+// update waits on release, when a test sets it, so the test can look at the
+// server while one is in progress.
+type fakeVSCodeRelease struct {
+	mu        sync.Mutex
+	version   string
+	latest    string
+	latestErr error
+	updating  string
+	updateErr error
+	lastErr   string
+	release   chan struct{}
+}
+
+func (f *fakeVSCodeRelease) Status() codeserver.Status {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return codeserver.Status{Installed: f.version != "", Version: f.version, Updating: f.updating, Error: f.lastErr}
+}
+
+func (f *fakeVSCodeRelease) Latest(context.Context) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.latest, f.latestErr
+}
+
+// Begin keeps the real contract, because the handler's status codes depend
+// on it: a version that is not one, and a second update, are refused.
+func (f *fakeVSCodeRelease) Begin(version string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(version) {
+		return codeserver.ErrInvalidVersion
+	}
+	if f.updating != "" {
+		return codeserver.ErrUpdateInProgress
+	}
+	f.updating, f.lastErr = version, ""
+	return nil
+}
+
+func (f *fakeVSCodeRelease) Update(context.Context) error {
+	f.mu.Lock()
+	release := f.release
+	f.mu.Unlock()
+	if release != nil {
+		<-release
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.updateErr != nil {
+		f.lastErr = f.updateErr.Error()
+	} else {
+		f.version = f.updating
+	}
+	f.updating = ""
+	return f.updateErr
 }
 
 // fakeCloner stands in for git. It records what it was asked to clone and
@@ -225,6 +287,7 @@ func newTestEnv(t *testing.T, allowedUsers ...string) *testEnv {
 	editor := &fakeEditor{}
 	compose := &fakeCompose{docker: docker}
 	vscode := &fakeVSCode{dir: "/vscode-release"}
+	vscodeRelease := &fakeVSCodeRelease{version: "4.135.0", latest: "4.135.0"}
 	defaultImage := &fakeDefaultImage{state: claudex.State{Ref: "hexagon-default:test", Ready: true}}
 
 	// A closure rather than a value, so a test can rebuild the orchestrator
@@ -283,6 +346,7 @@ func newTestEnv(t *testing.T, allowedUsers ...string) *testEnv {
 		Editor:         editor,
 		DefaultImage:   defaultImage,
 		Compose:        compose,
+		VSCode:         vscodeRelease,
 		Frontend:       fstest.MapFS{"index.html": {Data: []byte("<!doctype html>")}},
 		Log:            slog.New(slog.DiscardHandler),
 		// The level the settings page moves. A real one, so a test can read
@@ -315,6 +379,7 @@ func newTestEnv(t *testing.T, allowedUsers ...string) *testEnv {
 		compose:       compose,
 		defaultImage:  defaultImage,
 		vscode:        vscode,
+		vscodeRelease: vscodeRelease,
 		deps:          deps,
 		newSessions:   newSessions,
 

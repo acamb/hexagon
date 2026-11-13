@@ -241,6 +241,11 @@ Tick the box when you create a session and its page gets a **VS Code** button th
 release is downloaded into the data directory the first time a session asks for it, and
 shared by all of them.
 
+The **Settings** page shows which release is installed. **Check for updates** asks GitHub
+for the latest one and, if it is newer, offers to install it. The update replaces the release
+without a restart. A running session keeps the editor it started with until its container
+next starts.
+
 Unlike the ports above, this is a creation-time choice and stays one: the mount is part of
 the container, and there is no equivalent of the rebuild for it.
 

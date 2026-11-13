@@ -4,11 +4,11 @@
 // on, what the file now says, and whether the two have drifted apart. Most of
 // these are read once when the server starts, so saving one is not applying it,
 // and the page says which is which rather than pretending.
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import AppHeader from '../components/AppHeader.vue'
 import Notice from '../components/Notice.vue'
 import Spinner from '../components/Spinner.vue'
-import { ApiError, api, type Settings, type SettingsUpdate } from '../api'
+import { ApiError, api, type Settings, type SettingsUpdate, type VSCodeRelease } from '../api'
 
 const settings = ref<Settings | null>(null)
 const loaded = ref(false)
@@ -113,6 +113,15 @@ function fill(current: Settings) {
   form.publicRatePerMinute = s.limits.publicRatePerMinute
 }
 
+// The code-server release, which is not a setting: it is what is in the
+// release directory, and replacing it takes effect without a restart. It has
+// its own answers, kept beside its buttons rather than at the top of the page.
+const release = ref<VSCodeRelease | null>(null)
+const checking = ref(false)
+const releaseError = ref<string | null>(null)
+const releaseSuccess = ref<string | null>(null)
+let releaseTimer: number | undefined
+
 onMounted(async () => {
   try {
     fill(await api.settings.get())
@@ -121,7 +130,68 @@ onMounted(async () => {
   } finally {
     loaded.value = true
   }
+  try {
+    release.value = await api.settings.vscode.status()
+    // An update started before this page was opened is still worth watching.
+    if (release.value.updating) watchUpdate()
+  } catch (e) {
+    releaseError.value = message(e)
+  }
 })
+
+onUnmounted(() => window.clearInterval(releaseTimer))
+
+async function checkRelease() {
+  checking.value = true
+  releaseError.value = null
+  releaseSuccess.value = null
+  try {
+    release.value = await api.settings.vscode.check()
+    if (!release.value.updateAvailable) {
+      releaseSuccess.value = `${release.value.latest} is the latest release, and it is the one installed.`
+    }
+  } catch (e) {
+    releaseError.value = message(e)
+  } finally {
+    checking.value = false
+  }
+}
+
+async function updateRelease() {
+  const latest = release.value?.latest
+  if (!latest) return
+  releaseError.value = null
+  releaseSuccess.value = null
+  try {
+    release.value = { ...(await api.settings.vscode.update(latest)), latest }
+    watchUpdate()
+  } catch (e) {
+    releaseError.value = message(e)
+  }
+}
+
+// Polls the status until the download is over. The status leaves out what the
+// check learned from GitHub, so the latest version is carried across.
+function watchUpdate() {
+  window.clearInterval(releaseTimer)
+  releaseTimer = window.setInterval(async () => {
+    try {
+      const latest = release.value?.latest
+      const target = release.value?.updating
+      const status = await api.settings.vscode.status()
+      release.value = { ...status, latest, updateAvailable: !!latest && status.version !== latest }
+      if (status.updating) return
+      window.clearInterval(releaseTimer)
+      if (!status.error && target) {
+        releaseSuccess.value =
+          `Updated to ${target}. Running sessions keep the editor they started with until they are restarted.`
+      }
+    } catch {
+      // A missed poll is retried on the next tick; the update itself goes on
+      // in the server whether or not this page is watching.
+    }
+  }, 2000)
+}
 
 function update(): SettingsUpdate {
   const body: SettingsUpdate = {
@@ -430,6 +500,52 @@ function message(e: unknown): string {
 
         <section class="card">
           <h2>VS Code</h2>
+
+          <div class="release">
+            <p class="release-state">
+              <template v-if="!release">Reading the installed release…</template>
+              <template v-else-if="!release.installed">
+                No release downloaded yet. The first session with VS Code fetches the version
+                below, or you can install the latest from here.
+              </template>
+              <template v-else-if="release.version">
+                Installed: <strong>code-server {{ release.version }}</strong>
+              </template>
+              <template v-else>
+                Installed: a release that does not say which version it is, probably placed by
+                hand.
+              </template>
+            </p>
+            <p v-if="release?.updating" class="hint waiting">
+              <Spinner />Downloading and installing code-server {{ release.updating }}…
+            </p>
+            <p v-else-if="release?.error" class="hint waiting">
+              The last update failed, and the release above is still the one in use:
+              {{ release.error }}
+            </p>
+
+            <Notice v-if="releaseError" kind="error" :message="releaseError" class="alert" @dismiss="releaseError = null" />
+            <Notice v-if="releaseSuccess" kind="success" :message="releaseSuccess" class="alert" @dismiss="releaseSuccess = null" />
+
+            <div class="release-actions">
+              <button type="button" :disabled="checking || !!release?.updating" @click="checkRelease">
+                <Spinner v-if="checking" />Check for updates
+              </button>
+              <button
+                v-if="release?.updateAvailable && release.latest"
+                type="button"
+                :disabled="!!release.updating"
+                @click="updateRelease"
+              >
+                {{ release.installed ? 'Update' : 'Install' }} to {{ release.latest }}
+              </button>
+            </div>
+            <p class="hint">
+              Takes effect without a restart. Sessions already running keep the editor they
+              started with; a session gets the new one the next time it starts.
+            </p>
+          </div>
+
           <label class="field">
             <span>Release directory</span>
             <input v-model="form.vscodeDir" spellcheck="false" />
@@ -440,8 +556,8 @@ function message(e: unknown): string {
             <span>Version</span>
             <input v-model="form.vscodeVersion" spellcheck="false" />
             <span class="hint">
-              <code>HEXAGON_VSCODE_VERSION</code>. Fetched only when the directory is empty;
-              upgrading means emptying it.
+              <code>HEXAGON_VSCODE_VERSION</code>. Fetched only when the directory is empty, so
+              changing it does not replace an installed release — the update above does.
             </span>
             <span v-if="waiting.has('vscode.version')" class="hint waiting">Waiting for a restart.</span>
           </label>
@@ -611,6 +727,37 @@ input:disabled {
 .error {
   border-color: var(--error);
   color: var(--error);
+}
+
+.release {
+  margin-bottom: 1.25rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.release-state {
+  margin: 0 0 0.5rem;
+}
+
+.release .hint.waiting {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-bottom: 0.75rem;
+}
+
+.release .alert {
+  margin-bottom: 0.75rem;
+}
+
+.release-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.release .hint {
+  margin-bottom: 0;
 }
 
 .actions {

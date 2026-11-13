@@ -90,6 +90,21 @@ export interface SettingsUpdate {
   limits?: { maxSessionsPerUser?: number; maxConcurrentBuilds?: number; publicRatePerMinute?: number }
 }
 
+// The code-server release on this machine. latest and updateAvailable come only
+// from the check, the one call that asks GitHub; the status the page polls
+// during an update leaves them out.
+export interface VSCodeRelease {
+  installed: boolean
+  // Empty for a hand-placed release that does not say which it is.
+  version: string
+  // The version being downloaded, empty when nothing is.
+  updating: string
+  // Why the last update failed, until the next one starts.
+  error: string
+  latest?: string
+  updateAvailable: boolean
+}
+
 export interface SetupRequest {
   password: string
   clientId: string
@@ -575,6 +590,14 @@ export const api = {
     get: () => request<Settings>('/settings'),
     save: (settings: SettingsUpdate) =>
       request<Settings>('/settings', { method: 'PUT', body: JSON.stringify(settings) }),
+    vscode: {
+      status: () => request<VSCodeRelease>('/settings/vscode'),
+      check: () => request<VSCodeRelease>('/settings/vscode/latest'),
+      // Answers 202 as soon as the download starts; poll status until
+      // `updating` is empty again.
+      update: (version: string) =>
+        request<VSCodeRelease>('/settings/vscode/update', { method: 'POST', body: JSON.stringify({ version }) }),
+    },
   },
 
   sessions: {

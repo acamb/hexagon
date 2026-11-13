@@ -14,6 +14,7 @@ import (
 
 	"github.com/andrea/hexagon/internal/auth"
 	"github.com/andrea/hexagon/internal/claudex"
+	"github.com/andrea/hexagon/internal/codeserver"
 	"github.com/andrea/hexagon/internal/config"
 	"github.com/andrea/hexagon/internal/dockerx"
 	"github.com/andrea/hexagon/internal/hostinfo"
@@ -55,6 +56,17 @@ type ComposeValidator interface {
 	Validate(ctx context.Context, content string) ([]string, error)
 }
 
+// VSCodeRelease is the code-server release on this machine, as the settings
+// page sees it: which one is installed, which one is the latest, and replacing
+// the first with the second. The session manager sees only Ensure, through its
+// own interface.
+type VSCodeRelease interface {
+	Status() codeserver.Status
+	Latest(ctx context.Context) (string, error)
+	Begin(version string) error
+	Update(ctx context.Context) error
+}
+
 // Deps are the collaborators the handlers need.
 type Deps struct {
 	Config *config.Config
@@ -86,7 +98,10 @@ type Deps struct {
 	// DefaultImage is optional in the same way the editor is.
 	DefaultImage DefaultImage
 	// Compose is optional too: without it advanced images are not offered.
-	Compose  ComposeValidator
+	Compose ComposeValidator
+	// VSCode is optional too: without it the settings page cannot check for or
+	// install a newer code-server.
+	VSCode   VSCodeRelease
 	Frontend fs.FS
 	Log      *slog.Logger
 	// LogLevel is the level Log reads, so the settings page can move it without
@@ -115,6 +130,7 @@ type Server struct {
 	editorInContainer bool
 	defaultImage      DefaultImage
 	compose           ComposeValidator
+	vscode            VSCodeRelease
 	log               *slog.Logger
 	logLevel          *slog.LevelVar
 	frontend          fs.FS
@@ -152,6 +168,7 @@ func New(deps Deps) http.Handler {
 		editorInContainer: deps.EditorInContainer,
 		defaultImage:      deps.DefaultImage,
 		compose:           deps.Compose,
+		vscode:            deps.VSCode,
 		log:               deps.Log,
 		logLevel:          deps.LogLevel,
 		frontend:          deps.Frontend,
@@ -180,10 +197,15 @@ func New(deps Deps) http.Handler {
 
 	// Authenticated.
 	protected := map[string]http.HandlerFunc{
-		"GET /api/auth/me":              s.handleAuthMe,
-		"POST /api/auth/logout":         s.handleAuthLogout,
-		"GET /api/settings":             s.handleGetSettings,
-		"PUT /api/settings":             s.handleUpdateSettings,
+		"GET /api/auth/me":      s.handleAuthMe,
+		"POST /api/auth/logout": s.handleAuthLogout,
+		"GET /api/settings":     s.handleGetSettings,
+		"PUT /api/settings":     s.handleUpdateSettings,
+
+		"GET /api/settings/vscode":         s.handleVSCodeReleaseStatus,
+		"GET /api/settings/vscode/latest":  s.handleCheckVSCodeRelease,
+		"POST /api/settings/vscode/update": s.handleUpdateVSCodeRelease,
+
 		"GET /api/images":               s.handleListImages,
 		"POST /api/images":              s.handleCreateImage,
 		"GET /api/images/template":      s.handleImageTemplate,

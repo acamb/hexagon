@@ -275,6 +275,7 @@ func buildDeps(cfg *config.Config, st *store.Store, docker dockerx.API, log *slo
 		BaseDockerfile: hexagon.BaseDockerfile,
 		BaseCompose:    hexagon.BaseCompose,
 		Compose:        composeImages,
+		VSCode:         vscode,
 		Frontend:       frontend,
 		Log:            log,
 		LogLevel:       level,
