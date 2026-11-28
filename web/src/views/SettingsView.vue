@@ -82,6 +82,20 @@ const waiting = computed(() => {
   return new Set(differs.filter(([, running, file]) => running !== file).map(([key]) => key))
 })
 
+// The origin this page is open at, and whether the server checks requests
+// against a different one. From such a page every change but saving this form is
+// refused and signing in returns somewhere else, which is the first thing worth
+// saying — the server's own refusal only arrives with the next click.
+const pageOrigin = window.location.origin
+const sameOrigin = (url: string) => {
+  try {
+    return new URL(url).origin === pageOrigin
+  } catch {
+    return false
+  }
+}
+const originMismatch = computed(() => !!settings.value && !sameOrigin(settings.value.running.publicUrl))
+
 function fill(current: Settings) {
   settings.value = current
   const s = current.saved
@@ -264,6 +278,20 @@ function message(e: unknown): string {
     <p v-if="!loaded" class="hint"><Spinner />Loading…</p>
 
     <template v-if="settings">
+      <p v-if="originMismatch" class="warning">
+        This page is open at <strong>{{ pageOrigin }}</strong>, but the server is running
+        with the public URL <strong>{{ settings.running.publicUrl }}</strong>. Until the two
+        agree, signing in returns to the wrong address and every change except saving this
+        form is refused.
+        <template v-if="waiting.has('publicUrl')">
+          The saved one, <strong>{{ settings.saved.publicUrl }}</strong>, takes over at the
+          next restart; open Hexagon there after it.
+        </template>
+        <template v-else>
+          Saving this form still works from here: set the public URL below to the address
+          browsers will use, save, and restart.
+        </template>
+      </p>
       <p v-if="!settings.writable" class="error">
         <strong>{{ settings.configPath }}</strong> cannot be written by the server. Saving
         replaces it with a new file written beside it, so the directory it is in has to be
@@ -716,7 +744,8 @@ input:disabled {
   margin: 0 0 1.25rem;
 }
 
-.error {
+.error,
+.warning {
   margin: 0 0 1.25rem;
   padding: 0.7rem 0.9rem;
   border: 1px solid var(--border);
@@ -727,6 +756,10 @@ input:disabled {
 .error {
   border-color: var(--error);
   color: var(--error);
+}
+
+.warning {
+  border-color: var(--warning);
 }
 
 .release {

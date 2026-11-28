@@ -622,7 +622,11 @@ autonomous agent — from the host, which is why it runs as you and never as roo
   and named `__Host-hexagon_session`, a prefix the browser enforces so no sibling subdomain
   can overwrite it over plaintext.
 - **A mutating API call is refused** unless it shows a same-origin signal — a matching
-  `Origin`, or `Sec-Fetch-Site: same-origin` — and a JSON content type.
+  `Origin`, or `Sec-Fetch-Site: same-origin` — and a JSON content type. Saving the settings
+  also accepts an `Origin` naming the host the request was sent to, so a public URL that
+  does not match the address you browse to can be corrected from the settings page rather
+  than the file; behind a proxy that needs the proxy to forward `Host`, which nginx and
+  Nginx Proxy Manager do.
 - **The routes that answer without a session are rate limited** per client address, and the
   health check tells an unauthenticated caller only that the server is up. Behind the proxy
   the address comes from `X-Forwarded-For`, believed only because the peer is loopback;

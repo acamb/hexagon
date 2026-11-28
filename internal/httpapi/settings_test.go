@@ -236,6 +236,87 @@ func TestSettingsKeepAPublicURLChangeWaitingForARestart(t *testing.T) {
 	}
 }
 
+// sendJSONWith is sendJSON with headers of the test's choosing on top: an empty
+// value removes the header instead.
+func (e *testEnv) sendJSONWith(method, path, body string, headers map[string]string) *http.Response {
+	e.t.Helper()
+	req, err := http.NewRequest(method, e.server.URL+path, strings.NewReader(body))
+	if err != nil {
+		e.t.Fatalf("build request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", testOrigin)
+	for k, v := range headers {
+		if v == "" {
+			req.Header.Del(k)
+			continue
+		}
+		req.Header.Set(k, v)
+	}
+	resp, err := e.client.Do(req)
+	if err != nil {
+		e.t.Fatalf("%s %s: %v", method, path, err)
+	}
+	e.t.Cleanup(func() { resp.Body.Close() })
+	return resp
+}
+
+func TestSettingsCanCorrectAPublicURLThePageIsNotOpenAt(t *testing.T) {
+	env := newSettingsEnv(t)
+
+	// The page is open at the server's own address, as it is when the public URL
+	// names a port the proxy does not listen on: Origin and Host agree with each
+	// other and not with the public URL, so every other call is refused.
+	resp := env.sendJSONWith(http.MethodPut, "/api/settings", `{"publicUrl": "http://hexagon.example.test"}`,
+		map[string]string{"Origin": env.server.URL, "Sec-Fetch-Site": "same-origin"})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200 so the public URL can be corrected from the page: %s",
+			resp.StatusCode, env.bodyString(resp))
+	}
+	var settings settingsResponse
+	env.decode(resp, &settings)
+	if settings.Saved.PublicURL != "http://hexagon.example.test" {
+		t.Errorf("saved publicUrl = %q, want the value that was saved", settings.Saved.PublicURL)
+	}
+}
+
+func TestOnlyTheSettingsSaveAcceptsAPageThePublicURLDoesNotName(t *testing.T) {
+	env := newSettingsEnv(t)
+
+	resp := env.sendJSONWith(http.MethodPost, "/api/auth/logout", `{}`,
+		map[string]string{"Origin": env.server.URL})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("logout from %s = %d, want 403: only the settings save may repair the public URL",
+			env.server.URL, resp.StatusCode)
+	}
+	if body := env.bodyString(resp); !strings.Contains(body, env.server.URL) || !strings.Contains(body, testOrigin) {
+		t.Errorf("error = %s, want it to name both the page's origin and the public URL", body)
+	}
+	if env.sessionCookie() == nil {
+		t.Error("the refused logout ended the session anyway")
+	}
+}
+
+func TestSettingsSaveStillRefusesOtherSites(t *testing.T) {
+	env := newSettingsEnv(t)
+
+	for name, headers := range map[string]map[string]string{
+		"an origin that is neither the public URL nor the host": {"Origin": "http://evil.example"},
+		"a browser that calls the request cross-site":           {"Origin": env.server.URL, "Sec-Fetch-Site": "cross-site"},
+		"a plaintext page posting to its https twin":            {"Origin": env.server.URL, "Sec-Fetch-Site": "same-site"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp := env.sendJSONWith(http.MethodPut, "/api/settings", `{"publicUrl": "http://evil.example"}`, headers)
+			if resp.StatusCode != http.StatusForbidden {
+				t.Errorf("status = %d, want 403", resp.StatusCode)
+			}
+		})
+	}
+	if got := env.settings().Saved.PublicURL; got == "http://evil.example" {
+		t.Errorf("saved publicUrl = %q, want the refused saves to have left the file alone", got)
+	}
+}
+
 func TestSettingsRefuseValuesTheNextStartWouldNotLoad(t *testing.T) {
 	env := newSettingsEnv(t)
 

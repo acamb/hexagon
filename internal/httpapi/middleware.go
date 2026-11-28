@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -150,14 +151,17 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 // breaks bare curl deliberately: -H "Origin: $HEXAGON_PUBLIC_URL" is the fix,
 // and it is in the README. A bypass header was considered and rejected — it
 // would be one more thing that has to stay secret to be worth anything.
+//
+// The settings save has one more way through, mayRepairPublicURL, because it is
+// the call that corrects the public URL this check is measured against.
 func (s *Server) guardStateChanges(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasPrefix(r.URL.Path, "/api/") || isSafeMethod(r.Method) {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if s.sameOriginSignal(r) != originSame {
-			writeError(w, http.StatusForbidden, "cross-origin request rejected")
+		if s.sameOriginSignal(r) != originSame && !mayRepairPublicURL(r) {
+			writeError(w, http.StatusForbidden, s.crossOriginMessage(r))
 			return
 		}
 		// The VS Code proxy carries a whole other application's traffic, which is
@@ -182,6 +186,54 @@ func (s *Server) guardStateChanges(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// mayRepairPublicURL reports whether r is a settings save made from a page whose
+// origin is the host the request was sent to.
+//
+// The origin check compares against the public URL this process started with,
+// and the settings save is where that URL is changed. When it is wrong — a port
+// the proxy does not listen on, a name nobody browses to — no page can satisfy
+// the check, and the one form that could correct it was refused along with
+// everything else, leaving the configuration file as the only way out. So this
+// one endpoint also accepts an Origin whose host is the request's own Host, the
+// rule net/http's CrossOriginProtection applies. A page on another site cannot
+// produce that pair: its Origin names its own host while the request goes to
+// ours. A rebinding attack can, but it reaches the server under the attacker's
+// name and so without the session cookie, which is host-only, and the endpoint
+// is behind requireAuth. Behind a proxy, Host is the name the browser used as
+// long as the proxy forwards it, which nginx and Nginx Proxy Manager do with
+// proxy_set_header Host $host; where one does not, the page opened at the
+// server's own address still qualifies.
+//
+// Sec-Fetch-Site, when present, has to agree. Host carries no scheme, so this
+// is what keeps a plaintext page from posting to its https twin.
+//
+// Nothing else is exempted: a server whose public URL is wrong stays usable for
+// exactly long enough to correct it.
+func mayRepairPublicURL(r *http.Request) bool {
+	if r.Method != http.MethodPut || r.URL.Path != "/api/settings" {
+		return false
+	}
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
+		return false
+	}
+	origin, err := url.Parse(r.Header.Get("Origin"))
+	return err == nil && origin.Host != "" && strings.EqualFold(origin.Host, r.Host)
+}
+
+// crossOriginMessage is the refusal of a state change that failed the origin
+// check. When the browser named its origin the message names both sides, since
+// the usual way to get here from our own pages is a public URL that does not
+// say where the browser reaches the server, and the bare refusal gave nobody a
+// way to tell that apart from an attack.
+func (s *Server) crossOriginMessage(r *http.Request) string {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return "cross-origin request rejected"
+	}
+	return fmt.Sprintf("cross-origin request rejected: it came from %s, and this server's public URL is %s",
+		origin, s.cfg.PublicURL)
 }
 
 // isVSCodeProxyPath reports whether p is the VS Code proxy for some session,
