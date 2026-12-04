@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import Spinner from './Spinner.vue'
 import Notice from './Notice.vue'
+import ExposedPortsList from './ExposedPortsList.vue'
 import {
   ApiError,
   api,
@@ -57,22 +58,32 @@ const propagateToken = ref(true)
 // published port, and a session that never opens the editor should carry
 // neither. It has to be chosen now because the container is built for it.
 const vscode = ref(false)
-// Container ports to publish, typed as a list: "3000, 5173". Empty by default —
-// a session that publishes nothing is the usual one — and, like the switch
-// above, fixed when the container is created.
+// Container ports to publish beyond the ones the image exposes, typed as a
+// list: "3000, 5173". Empty by default — a session that publishes nothing is
+// the usual one — and, like the switch above, fixed when the container is
+// created.
 const ports = ref('')
 // Which host interface those ports bind. 0.0.0.0 by default because a Hexagon
 // on a remote machine is the case that needs published ports at all, and a port
 // on loopback there is reachable by nobody. What that costs is spelled out
 // under the field rather than assumed to be understood.
 const portAddress = ref('0.0.0.0')
+// The TCP ports the chosen image declares with EXPOSE, offered as checkboxes
+// above the field. Read from the daemon each time the image changes.
+const imagePorts = ref<number[]>([])
+// Which of them are ticked: none until the user ticks one, for the reason
+// ExposedPortsList gives.
+const chosenImagePorts = ref<number[]>([])
+// Why that list could not be read. A hint rather than a notice: the field
+// still works, so it describes what the form lacks, not a request that failed.
+const imagePortsError = ref<string | null>(null)
 
 // Whether the chosen address reaches beyond this machine, which is what the
 // warning is about. Anything that is not a loopback address does.
 const portsAreExposed = computed(() => {
   const value = portAddress.value.trim()
   return (
-    parsedPorts.value.length > 0 &&
+    publishedPorts.value.length > 0 &&
     value !== '' &&
     value !== '127.0.0.1' &&
     value !== 'localhost' &&
@@ -80,16 +91,40 @@ const portsAreExposed = computed(() => {
   )
 })
 
-// The ports as the API takes them. Anything that is not a number is dropped
-// here and refused by the server if it somehow gets through: this is a
-// convenience, not the check.
-const parsedPorts = computed(() =>
+// The ports typed by hand. Anything that is not a number is dropped here and
+// refused by the server if it somehow gets through: this is a convenience, not
+// the check.
+const typedPorts = computed(() =>
   ports.value
     .split(/[\s,]+/)
     .filter(Boolean)
     .map(Number)
     .filter((p) => Number.isInteger(p) && p > 0 && p < 65536),
 )
+
+// The ports as the API takes them: the ticked ones in the image's order, then
+// the typed ones. A port both ticked and typed is sent once, because the server
+// refuses a list that names one twice.
+const publishedPorts = computed(() => [
+  ...new Set([...imagePorts.value.filter((p) => chosenImagePorts.value.includes(p)), ...typedPorts.value]),
+])
+
+// Each image exposes its own ports, so the old ticks go with the old list. The
+// answer is checked against the image still selected: a slow read for one the
+// user has already moved away from must not fill the list in for another.
+watch(imageId, async (id) => {
+  imagePorts.value = []
+  chosenImagePorts.value = []
+  imagePortsError.value = null
+  if (!id) return
+  try {
+    const { ports } = await api.images.exposedPorts(id)
+    if (imageId.value === id) imagePorts.value = ports
+  } catch (e) {
+    if (imageId.value === id) imagePortsError.value = message(e)
+  }
+})
+
 // A session with no repository at all: an empty /workspace, and whatever the
 // user does in it.
 const withoutRepo = ref(false)
@@ -215,7 +250,7 @@ async function submit() {
             autoClaude: autoClaude.value,
             propagateToken: tokenProvider.value !== '',
             vscode: vscode.value,
-            ports: parsedPorts.value,
+            ports: publishedPorts.value,
             portAddress: portAddress.value.trim() || undefined,
             claudeAccountId: claudeAccountId.value || undefined,
           }
@@ -229,7 +264,7 @@ async function submit() {
             autoClaude: autoClaude.value,
             propagateToken: propagateToken.value,
             vscode: vscode.value,
-            ports: parsedPorts.value,
+            ports: publishedPorts.value,
             portAddress: portAddress.value.trim() || undefined,
             claudeAccountId: claudeAccountId.value || undefined,
           },
@@ -422,20 +457,28 @@ onMounted(() => load())
             </span>
           </label>
 
+          <div v-if="imagePorts.length" class="field">
+            <span>Ports the image exposes <em>optional</em></span>
+            <ExposedPortsList v-model="chosenImagePorts" :ports="imagePorts" />
+          </div>
+
           <div class="row" title="Container ports to reach from outside the session — a dev server, a preview. Hexagon
             picks the host port and the session page shows the pair. They cannot be changed
             afterwards: the container is built with them. Use <code>127.0.0.1</code> to keep them
             on the machine running Hexagon.">
             <label class="field">
-              <span>Published ports <em>optional</em></span>
+              <span>{{ imagePorts.length ? 'Other ports' : 'Published ports' }} <em>optional</em></span>
               <input v-model="ports" placeholder="3000, 5173" />
             </label>
 
             <label class="field">
               <span>On address</span>
-              <input v-model="portAddress" placeholder="0.0.0.0" :disabled="!parsedPorts.length" />
+              <input v-model="portAddress" placeholder="0.0.0.0" :disabled="!publishedPorts.length" />
             </label>
           </div>
+          <p v-if="imagePortsError" class="hint">
+            The ports this image exposes could not be read: {{ imagePortsError }}
+          </p>
           <p v-if="portsAreExposed" class="warning">
             On <code>{{ portAddress.trim() }}</code> these ports are open to anyone who can reach
             that address, with nothing in front of them — no password, and not Hexagon's own

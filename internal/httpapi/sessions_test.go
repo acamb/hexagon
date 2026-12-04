@@ -1414,3 +1414,59 @@ func TestSessionCarriesTheSignInTokenWithoutAPersonalAccessToken(t *testing.T) {
 		t.Errorf("GITHUB_TOKEN = %q, want the token from signing in", containerEnv["GITHUB_TOKEN"])
 	}
 }
+
+// The ports dialog offers what the session's own content exposes. The image's
+// tag may have been rebuilt since with a different EXPOSE, and the container
+// the dialog rebuilds runs the content the session was created with — see
+// TestSessionPortsChangeRebuildsWithTheImageTheSessionWasCreatedWith.
+func TestSessionExposedPortsComeFromTheImageTheSessionWasCreatedWith(t *testing.T) {
+	env := newTestEnv(t, "alice")
+	env.signIn()
+	image := env.readyImage("base")
+
+	var created sessionResponse
+	env.decode(env.postJSON("/api/sessions", fmt.Sprintf(`{"imageId":%q}`, image.ID)), &created)
+	env.waitForSessionStatus(created.ID, store.SessionStatusRunning)
+
+	env.docker.mu.Lock()
+	env.docker.exposed = map[string][]int{
+		"digest:" + image.ImageRef: {3000},
+		image.ImageRef:             {9000},
+	}
+	env.docker.mu.Unlock()
+
+	resp := env.do(http.MethodGet, "/api/sessions/"+created.ID+"/exposed-ports", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	var got exposedPortsResponse
+	env.decode(resp, &got)
+	if len(got.Ports) != 1 || got.Ports[0] != 3000 {
+		t.Errorf("ports = %v, want [3000] from the pinned content, not what the tag exposes now", got.Ports)
+	}
+}
+
+func TestSessionExposedPortsOfAnImageTheDaemonLostIsAConflict(t *testing.T) {
+	env := newTestEnv(t, "alice")
+	env.signIn()
+	session := env.createBareSession()
+
+	env.docker.mu.Lock()
+	env.docker.exposedErr = fmt.Errorf("inspect image: %w", dockerx.ErrImageNotFound)
+	env.docker.mu.Unlock()
+	if got := env.do(http.MethodGet, "/api/sessions/"+session.ID+"/exposed-ports", nil).StatusCode; got != http.StatusConflict {
+		t.Errorf("status = %d, want 409", got)
+	}
+}
+
+func TestSessionExposedPortsNeedTheSignedInOwner(t *testing.T) {
+	env := newTestEnv(t, "alice")
+	if got := env.do(http.MethodGet, "/api/sessions/s1/exposed-ports", nil).StatusCode; got != http.StatusUnauthorized {
+		t.Errorf("without a session = %d, want 401", got)
+	}
+
+	env.signIn()
+	if got := env.do(http.MethodGet, "/api/sessions/nobody/exposed-ports", nil).StatusCode; got != http.StatusNotFound {
+		t.Errorf("an unknown session = %d, want 404", got)
+	}
+}

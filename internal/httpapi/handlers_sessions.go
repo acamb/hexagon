@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andrea/hexagon/internal/dockerx"
 	"github.com/andrea/hexagon/internal/provider"
 	"github.com/andrea/hexagon/internal/session"
 	"github.com/andrea/hexagon/internal/store"
@@ -434,6 +435,29 @@ func (s *Server) handleUpdateSessionPorts(w http.ResponseWriter, r *http.Request
 	s.log.Info("session ports changed", "session", found.ID,
 		"ports", found.Ports, "address", found.PortAddress)
 	s.writeSession(w, r, http.StatusOK, found)
+}
+
+// handleGetSessionExposedPorts reports what the session's own image exposes,
+// for the ports dialog to offer. It is a route of its own rather than the image
+// route above because the session may have been made from content its image's
+// tag no longer names: see session.Manager.ExposedPorts.
+func (s *Server) handleGetSessionExposedPorts(w http.ResponseWriter, r *http.Request) {
+	found, ok := s.sessionOr404(w, r)
+	if !ok {
+		return
+	}
+
+	ports, err := s.sessions.ExposedPorts(r.Context(), found)
+	switch {
+	case errors.Is(err, dockerx.ErrImageNotFound):
+		writeError(w, http.StatusConflict, "the session's image is no longer on this machine")
+		return
+	case err != nil:
+		s.log.Error("read exposed ports", "session", found.ID, "err", err)
+		writeError(w, http.StatusBadGateway, "cannot inspect the session's image")
+		return
+	}
+	writeJSON(w, http.StatusOK, exposedPortsResponse{Ports: ports})
 }
 
 type updateSessionClaudeAccountRequest struct {

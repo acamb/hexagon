@@ -7,11 +7,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/docker/docker/api/types/build"
 	"github.com/docker/docker/api/types/image"
+	"github.com/docker/docker/client"
 	"github.com/docker/docker/pkg/jsonmessage"
+	"github.com/docker/go-connections/nat"
 )
 
 // ErrImageNotFound reports an image the daemon does not hold. It is what a
@@ -68,6 +71,41 @@ func (c *Client) InspectImage(ctx context.Context, ref string) (string, error) {
 		return "", fmt.Errorf("inspect image %s: %w", ref, err)
 	}
 	return inspected.ID, nil
+}
+
+// ImageExposedPorts returns the TCP ports the local image ref declares with
+// EXPOSE, the ones it inherits from its parents included, in ascending order.
+//
+// UDP ports are left out because a session publishes TCP only: offering one
+// would publish the TCP port of the same number, which the image never asked
+// for. Ranges need no handling here — the builder has already expanded them
+// into single ports by the time they reach the config.
+func (c *Client) ImageExposedPorts(ctx context.Context, ref string) ([]int, error) {
+	inspected, err := c.cli.ImageInspect(ctx, ref)
+	if err != nil {
+		if client.IsErrNotFound(err) {
+			return nil, fmt.Errorf("inspect image %s: %w", ref, ErrImageNotFound)
+		}
+		return nil, fmt.Errorf("inspect image %s: %w", ref, err)
+	}
+	ports := []int{}
+	if inspected.Config == nil {
+		return ports, nil
+	}
+	for spec := range inspected.Config.ExposedPorts {
+		port := nat.Port(spec)
+		if port.Proto() != "tcp" {
+			continue
+		}
+		// A key that is not a port cannot come from a builder, but the config is
+		// whatever the registry served for a pulled image: skip it rather than
+		// fail the whole list over one entry.
+		if n := port.Int(); n > 0 && n <= 65535 {
+			ports = append(ports, n)
+		}
+	}
+	slices.Sort(ports)
+	return ports, nil
 }
 
 // PullImage fetches ref from its registry. Only public images are supported:

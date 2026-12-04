@@ -190,6 +190,12 @@ export interface ImageLog {
   error: string
 }
 
+// The TCP ports an image declares with EXPOSE, ascending: what the new-session
+// dialog and the ports dialog offer to publish.
+export interface ExposedPorts {
+  ports: number[]
+}
+
 // Which of an image's two files Claude Code is being asked to change. The
 // values are the image source types they belong to.
 export type SourceKind = 'dockerfile' | 'compose'
@@ -611,6 +617,9 @@ export const api = {
     // publish anything else, and refuses with 409 while it runs.
     setPorts: (id: string, ports: SessionPorts) =>
       request<Session>(`/sessions/${id}/ports`, { method: 'PUT', body: JSON.stringify(ports) }),
+    // What the session's own image exposes: the content it was created with,
+    // which a later rebuild of the image under the same tag does not change.
+    exposedPorts: (id: string) => request<ExposedPorts>(`/sessions/${id}/exposed-ports`),
     // Only while the session is stopped, for the same reason as setPorts.
     setClaudeAccount: (id: string, account: SessionClaudeAccount) =>
       request<Session>(`/sessions/${id}/claude-account`, { method: 'PUT', body: JSON.stringify(account) }),
@@ -686,6 +695,7 @@ export const api = {
       request<Image>('/images', { method: 'POST', body: JSON.stringify(image) }),
     remove: (id: string) => request<null>(`/images/${id}`, { method: 'DELETE' }),
     log: (id: string) => request<ImageLog>(`/images/${id}/log`),
+    exposedPorts: (id: string) => request<ExposedPorts>(`/images/${id}/exposed-ports`),
     rebuild: (id: string, update: ImageSourceUpdate) =>
       request<Image>(`/images/${id}/rebuild`, { method: 'POST', body: JSON.stringify(update) }),
     template: () => request<ImageTemplate>('/images/template'),

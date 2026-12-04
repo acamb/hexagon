@@ -39,6 +39,10 @@ type fakeDocker struct {
 	// InspectImage derives one from ref instead, which is enough for a test that
 	// does not care about a specific value.
 	digest string
+	// exposed is what ImageExposedPorts answers, by ref. A ref it does not
+	// name exposes nothing, which is what most images do.
+	exposed    map[string][]int
+	exposedErr error
 
 	createErr  error
 	startErr   error
@@ -126,6 +130,17 @@ func (f *fakeDocker) InspectImage(_ context.Context, ref string) (string, error)
 		return f.digest, nil
 	}
 	return "digest:" + ref, nil
+}
+
+// ImageExposedPorts answers from f.exposed, the way the daemon answers from the
+// image config.
+func (f *fakeDocker) ImageExposedPorts(_ context.Context, ref string) ([]int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.exposedErr != nil {
+		return nil, f.exposedErr
+	}
+	return append([]int{}, f.exposed[ref]...), nil
 }
 
 // SaveImage writes a small fake tar stream that names ref, which is enough for
@@ -497,10 +512,104 @@ func TestImagesAreScopedToTheirOwner(t *testing.T) {
 	}
 }
 
+func TestImageExposedPortsAreWhatTheImageDeclares(t *testing.T) {
+	env := newTestEnv(t, "alice")
+	env.signIn()
+
+	var exposing, plain imageResponse
+	env.decode(env.postJSON("/api/images", `{"name":"web","sourceType":"dockerfile","dockerfile":"FROM x\nEXPOSE 3000 5173"}`), &exposing)
+	env.decode(env.postJSON("/api/images", `{"name":"plain","sourceType":"dockerfile","dockerfile":"FROM x"}`), &plain)
+	env.waitForImageStatus(exposing.ID, store.ImageStatusReady)
+	env.waitForImageStatus(plain.ID, store.ImageStatusReady)
+
+	env.docker.mu.Lock()
+	env.docker.exposed = map[string][]int{exposing.ImageRef: {3000, 5173}}
+	env.docker.mu.Unlock()
+
+	resp := env.do(http.MethodGet, "/api/images/"+exposing.ID+"/exposed-ports", nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("ports status = %d, want 200", resp.StatusCode)
+	}
+	var got exposedPortsResponse
+	env.decode(resp, &got)
+	if len(got.Ports) != 2 || got.Ports[0] != 3000 || got.Ports[1] != 5173 {
+		t.Errorf("ports = %v, want [3000 5173]", got.Ports)
+	}
+
+	// The dialog reads .length on the answer: null would break it where an
+	// empty list shows the plain field.
+	body, err := io.ReadAll(env.do(http.MethodGet, "/api/images/"+plain.ID+"/exposed-ports", nil).Body)
+	if err != nil {
+		t.Fatalf("read body: %v", err)
+	}
+	if !strings.Contains(string(body), `"ports":[]`) {
+		t.Errorf("body = %s, want an empty ports list rather than null", body)
+	}
+}
+
+func TestImageExposedPortsNeedAReadyImageTheDaemonStillHolds(t *testing.T) {
+	env := newTestEnv(t, "alice")
+	env.signIn()
+
+	ctx := context.Background()
+	user, err := env.store.UserByGitHubID(ctx, 42)
+	if err != nil {
+		t.Fatalf("look up user: %v", err)
+	}
+	building, err := env.store.CreateImage(ctx, &store.Image{
+		UserID: user.ID, Name: "building", SourceType: store.ImageSourceDockerfile,
+		Dockerfile: "FROM x", ImageRef: "hexagon/img-building", Status: store.ImageStatusBuilding,
+	})
+	if err != nil {
+		t.Fatalf("create building image: %v", err)
+	}
+	if got := env.do(http.MethodGet, "/api/images/"+building.ID+"/exposed-ports", nil).StatusCode; got != http.StatusConflict {
+		t.Errorf("ports of a building image = %d, want 409", got)
+	}
+
+	var gone imageResponse
+	env.decode(env.postJSON("/api/images", `{"name":"gone","sourceType":"dockerfile","dockerfile":"FROM x"}`), &gone)
+	env.waitForImageStatus(gone.ID, store.ImageStatusReady)
+	env.docker.mu.Lock()
+	env.docker.exposedErr = fmt.Errorf("inspect image %s: %w", gone.ImageRef, dockerx.ErrImageNotFound)
+	env.docker.mu.Unlock()
+	if got := env.do(http.MethodGet, "/api/images/"+gone.ID+"/exposed-ports", nil).StatusCode; got != http.StatusConflict {
+		t.Errorf("ports of an image pruned from the daemon = %d, want 409", got)
+	}
+
+	env.docker.mu.Lock()
+	env.docker.exposedErr = fmt.Errorf("daemon unreachable")
+	env.docker.mu.Unlock()
+	if got := env.do(http.MethodGet, "/api/images/"+gone.ID+"/exposed-ports", nil).StatusCode; got != http.StatusBadGateway {
+		t.Errorf("ports with the daemon failing = %d, want 502", got)
+	}
+}
+
+func TestImageExposedPortsAreScopedToTheOwner(t *testing.T) {
+	env := newTestEnv(t, "alice")
+	env.signIn()
+
+	ctx := context.Background()
+	other, err := env.store.UpsertUser(ctx, &store.User{GitHubLogin: "bob", GitHubID: 7})
+	if err != nil {
+		t.Fatalf("create other user: %v", err)
+	}
+	theirs, err := env.store.CreateImage(ctx, &store.Image{
+		UserID: other.ID, Name: "theirs", SourceType: store.ImageSourceRegistry,
+		RegistryRef: "node:22", ImageRef: "docker.io/library/node:22", Status: store.ImageStatusReady,
+	})
+	if err != nil {
+		t.Fatalf("create other image: %v", err)
+	}
+	if got := env.do(http.MethodGet, "/api/images/"+theirs.ID+"/exposed-ports", nil).StatusCode; got != http.StatusNotFound {
+		t.Errorf("ports of another user's image = %d, want 404", got)
+	}
+}
+
 func TestImageEndpointsRequireASession(t *testing.T) {
 	env := newTestEnv(t, "alice")
 
-	for _, path := range []string{"/api/images", "/api/images/template", "/api/images/anything"} {
+	for _, path := range []string{"/api/images", "/api/images/template", "/api/images/anything", "/api/images/anything/exposed-ports"} {
 		if got := env.do(http.MethodGet, path, nil).StatusCode; got != http.StatusUnauthorized {
 			t.Errorf("GET %s without a session = %d, want 401", path, got)
 		}

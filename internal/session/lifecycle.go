@@ -43,6 +43,15 @@ func (m *Manager) VSCodeEndpoint(ctx context.Context, s *store.Session) (string,
 	return "http://127.0.0.1:" + strconv.Itoa(port), nil
 }
 
+// ExposedPorts returns the TCP ports the session's image declares with EXPOSE,
+// for the ports dialog to offer. It reads the image the container would be
+// rebuilt from, not the image row's current tag: a rebuild of the image since
+// the session was created may have changed what that tag exposes, and the
+// ports being chosen are for a container made from the session's own content.
+func (m *Manager) ExposedPorts(ctx context.Context, session *store.Session) ([]int, error) {
+	return m.docker.ImageExposedPorts(ctx, sessionImage(session))
+}
+
 // PublishedPorts reports the host binding of each port a session publishes,
 // keyed by the container port. It is looked up and never stored, the way
 // VSCodeEndpoint is: Docker picks a new host port every time the container

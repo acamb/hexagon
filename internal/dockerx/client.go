@@ -37,6 +37,9 @@ type API interface {
 	RemoveImage(ctx context.Context, ref string) error
 	// InspectImage returns the content-addressable id ref currently resolves to.
 	InspectImage(ctx context.Context, ref string) (string, error)
+	// ImageExposedPorts returns the TCP ports ref declares with EXPOSE, its
+	// parents' included, in ascending order, or ErrImageNotFound.
+	ImageExposedPorts(ctx context.Context, ref string) ([]int, error)
 	// SaveImage writes ref as a `docker save` tar stream to w, uncompressed:
 	// the caller decides whether and how to compress it.
 	SaveImage(ctx context.Context, ref string, w io.Writer) error

@@ -6,6 +6,7 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import Spinner from './Spinner.vue'
 import Notice from './Notice.vue'
+import ExposedPortsList from './ExposedPortsList.vue'
 import { ApiError, api, type Session } from '../api'
 
 const props = defineProps<{ session: Session }>()
@@ -13,15 +14,24 @@ const emit = defineEmits<{ close: []; updated: [session: Session] }>()
 
 // Seeded from the session, so the dialog opens on what it already publishes and
 // the usual edit is one number away.
-const ports = ref(props.session.ports.map((p) => p.container).join(', '))
+const published = props.session.ports.map((p) => p.container)
+const seed = published.join(', ')
+const ports = ref(seed)
 const address = ref(props.session.portAddress)
 const error = ref<string | null>(null)
 const saving = ref(false)
+// The TCP ports the session's image declares with EXPOSE, offered as
+// checkboxes above the field, and the ones of them that are ticked.
+const imagePorts = ref<number[]>([])
+const chosenImagePorts = ref<number[]>([])
+// Why that list could not be read. A hint rather than a notice: the field
+// still works, so it describes what the form lacks, not a request that failed.
+const imagePortsError = ref<string | null>(null)
 
-// The ports as the API takes them. Anything that is not a number is dropped
-// here and refused by the server if it somehow gets through: this is a
-// convenience, not the check.
-const parsedPorts = computed(() =>
+// The ports typed by hand. Anything that is not a number is dropped here and
+// refused by the server if it somehow gets through: this is a convenience, not
+// the check.
+const typedPorts = computed(() =>
   ports.value
     .split(/[\s,]+/)
     .filter(Boolean)
@@ -29,12 +39,19 @@ const parsedPorts = computed(() =>
     .filter((p) => Number.isInteger(p) && p > 0 && p < 65536),
 )
 
+// The ports as the API takes them: the ticked ones in the image's order, then
+// the typed ones. A port both ticked and typed is sent once, because the server
+// refuses a list that names one twice.
+const publishedPorts = computed(() => [
+  ...new Set([...imagePorts.value.filter((p) => chosenImagePorts.value.includes(p)), ...typedPorts.value]),
+])
+
 // Whether the chosen address reaches beyond this machine, which is what the
 // warning is about. Anything that is not a loopback address does.
 const exposed = computed(() => {
   const value = address.value.trim()
   return (
-    parsedPorts.value.length > 0 &&
+    publishedPorts.value.length > 0 &&
     value !== '' &&
     value !== '127.0.0.1' &&
     value !== 'localhost' &&
@@ -42,26 +59,51 @@ const exposed = computed(() => {
   )
 })
 
+// Once the list is known, the published ports it offers move from the field to
+// their checkboxes, so the dialog shows the session the way it would be chosen
+// now. Only while the field still holds its seed: a port the user has deleted
+// from it in the meantime must not come back ticked.
+async function loadImagePorts() {
+  try {
+    const { ports: offered } = await api.sessions.exposedPorts(props.session.id)
+    imagePorts.value = offered
+    if (ports.value === seed) {
+      chosenImagePorts.value = published.filter((p) => offered.includes(p))
+      ports.value = published.filter((p) => !offered.includes(p)).join(', ')
+    }
+  } catch (e) {
+    imagePortsError.value = message(e)
+  }
+}
+
 async function save() {
   saving.value = true
   error.value = null
   try {
     emit('updated', await api.sessions.setPorts(props.session.id, {
-      ports: parsedPorts.value,
+      ports: publishedPorts.value,
       portAddress: address.value.trim(),
     }))
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : e instanceof Error ? e.message : String(e)
+    error.value = message(e)
   } finally {
     saving.value = false
   }
+}
+
+function message(e: unknown): string {
+  if (e instanceof ApiError) return e.message
+  return e instanceof Error ? e.message : String(e)
 }
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape' && !saving.value) emit('close')
 }
 
-onMounted(() => window.addEventListener('keydown', onKeydown))
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  loadImagePorts()
+})
 onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 </script>
 
@@ -76,9 +118,17 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
       </header>
 
       <form @submit.prevent="save">
+        <div v-if="imagePorts.length" class="field">
+          <span>Ports the image exposes</span>
+          <ExposedPortsList v-model="chosenImagePorts" :ports="imagePorts" :disabled="saving" />
+        </div>
+
         <div class="row">
           <label class="field">
-            <span>Container ports <em>empty publishes nothing</em></span>
+            <span>
+              {{ imagePorts.length ? 'Other ports' : 'Container ports' }}
+              <em>{{ imagePorts.length ? 'optional' : 'empty publishes nothing' }}</em>
+            </span>
             <input v-model="ports" placeholder="3000, 5173" :disabled="saving" />
           </label>
 
@@ -87,10 +137,14 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
             <input
               v-model="address"
               placeholder="0.0.0.0"
-              :disabled="saving || !parsedPorts.length"
+              :disabled="saving || !publishedPorts.length"
             />
           </label>
         </div>
+
+        <p v-if="imagePortsError" class="hint">
+          The ports this image exposes could not be read: {{ imagePortsError }}
+        </p>
 
         <em class="note">
           Hexagon picks the host port and shows the pair once the session is up. Use
@@ -163,6 +217,12 @@ form {
 
 .note {
   font-size: 0.85rem;
+}
+
+.hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.9rem;
 }
 
 input {

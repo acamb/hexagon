@@ -3,7 +3,12 @@ package dockerx
 import (
 	"archive/tar"
 	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
 	"io"
+	"net/http"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -66,5 +71,50 @@ func TestDecodeProgressReportsAnErrorInTheStream(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "non-zero code") {
 		t.Errorf("error = %v, want the daemon message", err)
+	}
+}
+
+func TestImageExposedPortsKeepsOnlyTCPInOrder(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{
+			"Id": "sha256:aaa",
+			"Config": map[string]any{
+				"ExposedPorts": map[string]any{"3000/tcp": struct{}{}, "80/tcp": struct{}{}, "53/udp": struct{}{}},
+			},
+		})
+	})
+
+	ports, err := c.ImageExposedPorts(context.Background(), "hexagon/img-x")
+	if err != nil {
+		t.Fatalf("ImageExposedPorts: %v", err)
+	}
+	if want := []int{80, 3000}; !slices.Equal(ports, want) {
+		t.Errorf("ports = %v, want %v: ascending, and no UDP port a session could not publish", ports, want)
+	}
+}
+
+func TestImageExposedPortsOfAnImageWithoutEXPOSEIsEmptyNotNil(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"Id": "sha256:aaa", "Config": map[string]any{}})
+	})
+
+	ports, err := c.ImageExposedPorts(context.Background(), "hexagon/img-x")
+	if err != nil {
+		t.Fatalf("ImageExposedPorts: %v", err)
+	}
+	if ports == nil || len(ports) != 0 {
+		t.Errorf("ports = %#v, want an empty slice, which encodes as [] rather than null", ports)
+	}
+}
+
+func TestImageExposedPortsOfAMissingImageIsErrImageNotFound(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		json.NewEncoder(w).Encode(map[string]string{"message": "No such image: hexagon/img-x"})
+	})
+
+	_, err := c.ImageExposedPorts(context.Background(), "hexagon/img-x")
+	if !errors.Is(err, ErrImageNotFound) {
+		t.Errorf("err = %v, want ErrImageNotFound", err)
 	}
 }

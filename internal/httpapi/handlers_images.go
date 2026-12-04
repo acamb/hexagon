@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/andrea/hexagon/internal/claudex"
+	"github.com/andrea/hexagon/internal/dockerx"
 	"github.com/andrea/hexagon/internal/store"
 	"github.com/distribution/reference"
 	"github.com/google/uuid"
@@ -109,6 +110,41 @@ func (s *Server) handleImageLog(w http.ResponseWriter, r *http.Request) {
 		"log":    img.BuildLog,
 		"error":  img.Error,
 	})
+}
+
+// exposedPortsResponse is what an image declares with EXPOSE, whether it was
+// asked of the image or of a session made from it.
+type exposedPortsResponse struct {
+	// Ports are the TCP ports the image declares with EXPOSE, ascending.
+	Ports []int `json:"ports"`
+}
+
+// handleGetImageExposedPorts reports what the image exposes, for the new-session
+// dialog to offer as ports to publish. It asks the daemon on every call rather
+// than storing the list at build time: that would need a backfill for every
+// image built before it — the same inspect — and would go stale when a
+// registry tag is pulled again.
+func (s *Server) handleGetImageExposedPorts(w http.ResponseWriter, r *http.Request) {
+	img, ok := s.imageOr404(w, r)
+	if !ok {
+		return
+	}
+	if img.Status != store.ImageStatusReady {
+		writeError(w, http.StatusConflict, "the image is not ready")
+		return
+	}
+
+	ports, err := s.docker.ImageExposedPorts(r.Context(), img.ImageRef)
+	switch {
+	case errors.Is(err, dockerx.ErrImageNotFound):
+		writeError(w, http.StatusConflict, "the image is no longer on this machine: rebuild it")
+		return
+	case err != nil:
+		s.log.Error("read exposed ports", "image", img.ID, "ref", img.ImageRef, "err", err)
+		writeError(w, http.StatusBadGateway, "cannot inspect the image")
+		return
+	}
+	writeJSON(w, http.StatusOK, exposedPortsResponse{Ports: ports})
 }
 
 // handleImageTemplate hands the UI the files to start a new image from, and
