@@ -11,3 +11,7 @@
 2026-10-23 - v0.4.1:
     - docker image examples
     - fixed failed session deletion
+2026-11-28 - v0.4.2:
+    - allow publicUrl on different host
+2026-12-04 - v0.4.3:
+    - suggest ports from dockerfile (expose) on session creation / port edit
