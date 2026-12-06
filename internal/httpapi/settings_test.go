@@ -323,6 +323,9 @@ func TestSettingsRefuseValuesTheNextStartWouldNotLoad(t *testing.T) {
 	for name, body := range map[string]string{
 		"a public URL that is not an origin": `{"publicUrl": "not a url at all"}`,
 		"a public URL with a path":           `{"publicUrl": "https://example.test/hexagon"}`,
+		"a port host that is a URL":          `{"portHost": "http://hexagon.lan"}`,
+		"a port host with a port":            `{"portHost": "hexagon.lan:8080"}`,
+		"a port host that is every address":  `{"portHost": "0.0.0.0"}`,
 		"a limit that bounds nothing":        `{"limits": {"maxSessionsPerUser": -1}}`,
 		"no client id left":                  `{"github": {"clientId": ""}}`,
 	} {
@@ -339,7 +342,8 @@ func TestSettingsRefuseValuesTheNextStartWouldNotLoad(t *testing.T) {
 	}
 	// By the keys the refused bodies would have added, not by their values: the
 	// file legitimately holds an example.test address of its own.
-	if strings.Contains(string(after), "publicUrl") || strings.Contains(string(after), "maxSessionsPerUser") {
+	if strings.Contains(string(after), "publicUrl") || strings.Contains(string(after), "portHost") ||
+		strings.Contains(string(after), "maxSessionsPerUser") {
 		t.Errorf("the file took a change that was refused: %s", after)
 	}
 }

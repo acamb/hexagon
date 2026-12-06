@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/andrea/hexagon/internal/auth"
@@ -142,6 +143,9 @@ type Server struct {
 	// limiter bounds what one address can ask of the routes that answer without
 	// a session.
 	limiter *ipLimiter
+	// portHost is the port host setting in force, which after a save is not
+	// necessarily the one cfg started with: see setPortHost.
+	portHost atomic.Pointer[string]
 }
 
 // New builds the router.
@@ -176,6 +180,7 @@ func New(deps Deps) http.Handler {
 		hostSampler:       hostSampler,
 		limiter:           newIPLimiter(deps.Config.PublicRatePerMinute),
 	}
+	s.setPortHost(deps.Config.PortHost)
 
 	mux := http.NewServeMux()
 
@@ -257,6 +262,7 @@ func New(deps Deps) http.Handler {
 
 		"GET /api/sessions":                     s.handleListSessions,
 		"POST /api/sessions":                    s.handleCreateSession,
+		"GET /api/sessions/defaults":            s.handleGetSessionDefaults,
 		"GET /api/sessions/{id}":                s.handleGetSession,
 		"PATCH /api/sessions/{id}":              s.handleUpdateSession,
 		"PUT /api/sessions/{id}/ports":          s.handleUpdateSessionPorts,

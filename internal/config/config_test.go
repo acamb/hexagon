@@ -18,7 +18,7 @@ func isolate(t *testing.T) string {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	for _, key := range []string{
-		"XDG_CONFIG_HOME", "HEXAGON_CONFIG", "HEXAGON_ADDR", "HEXAGON_PUBLIC_URL",
+		"XDG_CONFIG_HOME", "HEXAGON_CONFIG", "HEXAGON_ADDR", "HEXAGON_PUBLIC_URL", "HEXAGON_PORT_HOST",
 		"HEXAGON_DATA_DIR", "HEXAGON_WORKSPACE_ROOT", "HEXAGON_SECRET_KEY",
 		"HEXAGON_DEBUG", "HEXAGON_GITHUB_CLIENT_ID", "HEXAGON_GITHUB_CLIENT_SECRET",
 		"HEXAGON_INSECURE_HTTP", "HEXAGON_ALLOWED_USERS", "HEXAGON_GITHUB_API_URL",
@@ -123,6 +123,7 @@ func TestLoadReadsEverySettingFromTheFile(t *testing.T) {
 	path := writeConfig(t, `{
 		"addr": "0.0.0.0:9000",
 		"publicUrl": "https://hexagon.example/",
+		"portHost": "hexagon.lan",
 		"insecureHttp": true,
 		"dataDir": "`+dataDir+`",
 		"workspaceRoot": "`+filepath.Join(dataDir, "ws")+`",
@@ -153,6 +154,7 @@ func TestLoadReadsEverySettingFromTheFile(t *testing.T) {
 		{"ConfigFile", cfg.ConfigFile, path},
 		{"Addr", cfg.Addr, "0.0.0.0:9000"},
 		{"PublicURL", cfg.PublicURL, "https://hexagon.example"},
+		{"PortHost", cfg.PortHost, "hexagon.lan"},
 		{"DataDir", cfg.DataDir, dataDir},
 		{"WorkspaceRoot", cfg.WorkspaceRoot, filepath.Join(dataDir, "ws")},
 		{"DatabasePath", cfg.DatabasePath, filepath.Join(dataDir, "hexagon.db")},

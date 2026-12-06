@@ -56,6 +56,7 @@ export interface SettingsValues {
   // sealed token undecryptable.
   secretKeySource: string
   publicUrl: string
+  portHost: string
   insecureHttp: boolean
   dataDir: string
   workspaceRoot: string
@@ -77,6 +78,7 @@ export interface SettingsValues {
 export interface SettingsUpdate {
   addr?: string
   publicUrl?: string
+  portHost?: string
   insecureHttp?: boolean
   dataDir?: string
   workspaceRoot?: string
@@ -402,6 +404,10 @@ export interface Session {
   // The host interface those ports are bound to, "127.0.0.1" for a session that
   // named none. Anything else means they are reachable from off this machine.
   portAddress: string
+  // The host a browser reaches those ports on: portAddress, or for ports bound
+  // to every interface the server's port host setting. Empty when that is not
+  // set either, which leaves the host this page was loaded from.
+  portHost: string
   // Whether the session is a compose project rather than a single container,
   // which is a property of the image it came from.
   compose: boolean
@@ -416,6 +422,13 @@ export interface Session {
 export interface SessionPort {
   container: number
   host?: number
+}
+
+// What the session forms propose before anything is chosen in them.
+export interface SessionDefaults {
+  // The address the ports dialogs offer to publish on: the server's port host
+  // when that is an address, 0.0.0.0 otherwise.
+  portAddress: string
 }
 
 export interface NewSession {
@@ -611,6 +624,7 @@ export const api = {
     get: (id: string) => request<Session>(`/sessions/${id}`),
     create: (session: NewSession) =>
       request<Session>('/sessions', { method: 'POST', body: JSON.stringify(session) }),
+    defaults: () => request<SessionDefaults>('/sessions/defaults'),
     update: (id: string, settings: SessionSettings) =>
       request<Session>(`/sessions/${id}`, { method: 'PATCH', body: JSON.stringify(settings) }),
     // Only while the session is stopped: the server rebuilds its container to

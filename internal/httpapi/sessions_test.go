@@ -1344,6 +1344,94 @@ func TestSessionWithoutAnAddressStaysOnLoopback(t *testing.T) {
 	}
 }
 
+// A port on every interface names no address a browser can go to, and the host
+// of the page is the wrong guess when Hexagon sits behind a proxy on another
+// machine: the link opened whatever the proxy machine had on the port Docker
+// picked here. The port host setting names the right machine, and a save puts
+// it in force without a restart.
+func TestSessionPortsOnEveryInterfaceLinkToTheConfiguredPortHost(t *testing.T) {
+	env := newSettingsEnv(t)
+	image := env.readyImage("base")
+
+	var everywhere, loopback sessionResponse
+	env.decode(env.postJSON("/api/sessions",
+		fmt.Sprintf(`{"imageId":%q,"ports":[3000],"portAddress":"0.0.0.0"}`, image.ID)), &everywhere)
+	env.decode(env.postJSON("/api/sessions",
+		fmt.Sprintf(`{"imageId":%q,"ports":[3000]}`, image.ID)), &loopback)
+	env.waitForSessionStatus(everywhere.ID, store.SessionStatusRunning)
+	env.waitForSessionStatus(loopback.ID, store.SessionStatusRunning)
+
+	if everywhere.PortHost != "" {
+		t.Errorf("portHost = %q with none configured, want empty: the page falls back to its own host",
+			everywhere.PortHost)
+	}
+	if loopback.PortHost != "127.0.0.1" {
+		t.Errorf("portHost = %q, want the loopback address the ports are bound to", loopback.PortHost)
+	}
+
+	resp := env.sendJSON(http.MethodPut, "/api/settings", `{"portHost": "hexagon-test.lan"}`)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", resp.StatusCode, env.bodyString(resp))
+	}
+	var settings settingsResponse
+	env.decode(resp, &settings)
+	if settings.Running.PortHost != "hexagon-test.lan" {
+		t.Errorf("running portHost = %q, want the saved one in force now", settings.Running.PortHost)
+	}
+	if settings.RestartRequired {
+		t.Error("restartRequired = true after changing only the port host, want false")
+	}
+
+	var everywhereNow, loopbackNow sessionResponse
+	env.decode(env.do(http.MethodGet, "/api/sessions/"+everywhere.ID, nil), &everywhereNow)
+	env.decode(env.do(http.MethodGet, "/api/sessions/"+loopback.ID, nil), &loopbackNow)
+	if everywhereNow.PortHost != "hexagon-test.lan" {
+		t.Errorf("portHost = %q, want the port host saved a moment ago", everywhereNow.PortHost)
+	}
+	if loopbackNow.PortHost != "127.0.0.1" {
+		t.Errorf("portHost = %q, want loopback kept: no other machine can reach those ports", loopbackNow.PortHost)
+	}
+}
+
+// The ports dialogs propose an address to publish on before anything is chosen.
+// A port host that is an address is the interface browsers reach this machine
+// on, so it is the one to propose: binding it alone serves them as well as
+// every interface does. A name cannot be bound, and leaves 0.0.0.0.
+func TestSessionFormsProposeThePortHostAddressToPublishOn(t *testing.T) {
+	env := newSettingsEnv(t)
+	proposal := func() string {
+		t.Helper()
+		var defaults sessionDefaultsResponse
+		env.decode(env.do(http.MethodGet, "/api/sessions/defaults", nil), &defaults)
+		return defaults.PortAddress
+	}
+
+	if got := proposal(); got != "0.0.0.0" {
+		t.Errorf("portAddress = %q with no port host, want 0.0.0.0", got)
+	}
+	for _, c := range []struct{ portHost, want string }{
+		{"192.168.178.50", "192.168.178.50"},
+		{"fd00::50", "fd00::50"},
+		{"hexagon-test.lan", "0.0.0.0"},
+	} {
+		resp := env.sendJSON(http.MethodPut, "/api/settings", fmt.Sprintf(`{"portHost": %q}`, c.portHost))
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("save portHost %q: status = %d, want 200: %s", c.portHost, resp.StatusCode, env.bodyString(resp))
+		}
+		if got := proposal(); got != c.want {
+			t.Errorf("portAddress = %q with port host %q, want %q", got, c.portHost, c.want)
+		}
+	}
+}
+
+func TestSessionDefaultsNeedASession(t *testing.T) {
+	env := newTestEnv(t, "alice")
+
+	if got := env.do(http.MethodGet, "/api/sessions/defaults", nil).StatusCode; got != http.StatusUnauthorized {
+		t.Errorf("GET /api/sessions/defaults without a session = %d, want 401", got)
+	}
+}
+
 func TestSessionRefusesAnAddressItCannotPublishOn(t *testing.T) {
 	env := newTestEnv(t, "alice")
 	env.signIn()

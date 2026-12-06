@@ -228,6 +228,13 @@ warning under the field is the whole point of it: on `0.0.0.0` those ports are o
 anyone who can reach the machine, with nothing in front of them — no password, and not
 Hexagon's own sign-in. Use `127.0.0.1` to keep them local.
 
+A port on `0.0.0.0` has no address a browser can go to, so its link uses the name you opened
+Hexagon on. Behind a reverse proxy on another machine that name is the proxy, and the link
+would open whatever the proxy machine has on that port: set **Host for published ports** in
+the settings (`portHost`) to the name or address of the machine Hexagon runs on. When it is
+an address, the new-session and ports dialogs propose it in place of `0.0.0.0`: the ports are
+then bound to that interface alone, which is the one browsers reach the machine on.
+
 Ports can be changed later, but only while the session is stopped: **Ports** on its card in
 the sessions list, or on the session page, edits the list and the address. A container keeps
 the bindings it was created with, so saving builds a new container from the same image over
@@ -519,6 +526,7 @@ file, which wins over the defaults.**
 | `HEXAGON_CONFIG` | — | `~/.config/hexagon/config.json` | Where the configuration file is; `-config <path>` overrides it |
 | `HEXAGON_ADDR` | `addr` | `127.0.0.1:8080` | The interface and port the server binds |
 | `HEXAGON_PUBLIC_URL` | `publicUrl` | `http://127.0.0.1:8080` | The origin your browser uses; the OAuth callback and the origin check derive from it |
+| `HEXAGON_PORT_HOST` | `portHost` | the host of the page | Where the links to session ports published on `0.0.0.0` point: this machine's name or address. Set it when Hexagon is behind a proxy on another machine. An address is also what the ports dialogs propose to publish on, in place of `0.0.0.0`. From the settings page it applies without a restart |
 | `HEXAGON_INSECURE_HTTP` | `insecureHttp` | — | Set to anything to serve a non-loopback address without https, which the server otherwise refuses to do |
 | `HEXAGON_DATA_DIR` | `dataDir` | `~/.local/share/hexagon` | Database and secret key |
 | `HEXAGON_WORKSPACE_ROOT` | `workspaceRoot` | `<data dir>/workspaces` | One directory per session, holding its workspace |

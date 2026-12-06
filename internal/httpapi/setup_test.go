@@ -19,7 +19,7 @@ func isolateConfigLoad(t *testing.T) {
 	t.Setenv("HEXAGON_DATA_DIR", t.TempDir())
 	for _, key := range []string{
 		"HEXAGON_CONFIG", "HEXAGON_GITHUB_CLIENT_ID", "HEXAGON_GITHUB_CLIENT_SECRET",
-		"HEXAGON_ALLOWED_USERS", "HEXAGON_PUBLIC_URL", "HEXAGON_ADDR",
+		"HEXAGON_ALLOWED_USERS", "HEXAGON_PUBLIC_URL", "HEXAGON_ADDR", "HEXAGON_PORT_HOST",
 	} {
 		t.Setenv(key, "")
 		os.Unsetenv(key)

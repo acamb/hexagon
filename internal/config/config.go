@@ -39,6 +39,12 @@ type Config struct {
 	// HTTP
 	Addr      string // HEXAGON_ADDR, addr
 	PublicURL string // HEXAGON_PUBLIC_URL, publicUrl: used for OAuth callbacks and Origin checks
+	// PortHost is where a browser is sent for a session port published on every
+	// interface: a host name or an address, with no scheme and no port. Empty
+	// means the host the browser reached Hexagon on, which is wrong as soon as
+	// that is a proxy on another machine — the link then opens whatever that
+	// machine has on the port Docker picked here.
+	PortHost string // HEXAGON_PORT_HOST, portHost
 	// InsecureHTTP lifts the refusal to serve a non-loopback address without
 	// https. "http on a private network" is a real deployment; this is how it
 	// says so out loud.
@@ -122,6 +128,7 @@ const secretKeyLen = 32
 type file struct {
 	Addr          string `json:"addr"`
 	PublicURL     string `json:"publicUrl"`
+	PortHost      string `json:"portHost"`
 	InsecureHTTP  bool   `json:"insecureHttp"`
 	DataDir       string `json:"dataDir"`
 	WorkspaceRoot string `json:"workspaceRoot"`
@@ -231,6 +238,7 @@ func load(path string, explicit bool) (*Config, error) {
 
 		Addr:         pick("HEXAGON_ADDR", f.Addr, "127.0.0.1:8080"),
 		PublicURL:    strings.TrimRight(pick("HEXAGON_PUBLIC_URL", f.PublicURL, "http://127.0.0.1:8080"), "/"),
+		PortHost:     pick("HEXAGON_PORT_HOST", f.PortHost, ""),
 		InsecureHTTP: pickBool("HEXAGON_INSECURE_HTTP", f.InsecureHTTP),
 
 		DataDir:       dataDir,

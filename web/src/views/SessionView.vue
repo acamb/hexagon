@@ -66,7 +66,7 @@ const portList = computed(() =>
 )
 
 // Whether the session's ports reach beyond the machine running Hexagon, which
-// decides both the caveat and where a link can usefully point.
+// decides the caveat.
 const portsAreExposed = computed(() => {
   const address = session.value?.portAddress ?? '127.0.0.1'
   return address !== '127.0.0.1' && address !== 'localhost' && address !== '::1'
@@ -82,13 +82,18 @@ const portWarning = computed(() => {
     : 'Published on 127.0.0.1 with nothing in front of it: any other process on this machine can reach it while the session is up.'
 })
 
-// Where the link points. A port bound to 0.0.0.0 answers on every interface, so
-// the useful host is the one this browser already reached Hexagon on rather than
-// the address the binding names — 0.0.0.0 is not somewhere a browser can go.
-function portHref(host: number): string {
-  return portsAreExposed.value
-    ? `${window.location.protocol}//${window.location.hostname}:${host}`
-    : `http://127.0.0.1:${host}`
+// Where the link points. The server names the host: the address the ports are
+// bound to, or for ports bound to every interface the configured port host. It
+// names none only when neither applies, and the host this page was loaded from
+// is then the best guess left — wrong behind a proxy on another machine, which
+// is what the setting is for. Always http, whatever this page was loaded over:
+// a published port is the session's own server with nothing in front of it.
+function portHref(port: number): string {
+  const host = session.value?.portHost || window.location.hostname
+  // An IPv6 address needs its brackets in a URL; location.hostname already has
+  // them, the server's answer does not.
+  const urlHost = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host
+  return `http://${urlHost}:${port}`
 }
 
 const noToken = computed(() => {

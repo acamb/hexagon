@@ -32,8 +32,9 @@ const maxSettingsRequestBody = 16 << 10
 // when the process starts — the store, the Docker client, the session manager,
 // the code-server release, the rate limiter, the cookie Secure flag — so a page
 // that showed one set of values would be claiming that saving is applying. It
-// is not, for all but the settings the gate holds and the git identity the
-// session manager holds, and RestartRequired is the difference said out loud.
+// is not, for all but the settings the gate holds, the git identity the session
+// manager holds, debug logging and the port host, and RestartRequired is the
+// difference said out loud.
 type settingsResponse struct {
 	ConfigPath      string `json:"configPath"`
 	Writable        bool   `json:"writable"`
@@ -62,6 +63,7 @@ type settingsValues struct {
 	SecretKeySource string `json:"secretKeySource"`
 
 	PublicURL     string `json:"publicUrl"`
+	PortHost      string `json:"portHost"`
 	InsecureHTTP  bool   `json:"insecureHttp"`
 	DataDir       string `json:"dataDir"`
 	WorkspaceRoot string `json:"workspaceRoot"`
@@ -128,6 +130,7 @@ type settingsLimits struct {
 type settingsRequest struct {
 	Addr          *string `json:"addr"`
 	PublicURL     *string `json:"publicUrl"`
+	PortHost      *string `json:"portHost"`
 	InsecureHTTP  *bool   `json:"insecureHttp"`
 	DataDir       *string `json:"dataDir"`
 	WorkspaceRoot *string `json:"workspaceRoot"`
@@ -271,6 +274,11 @@ func (s *Server) applySettings(ctx context.Context, user *store.User, patch conf
 			return settingsError{err}
 		}
 	}
+	if patch.PortHost != nil {
+		if err := checkPortHost(*patch.PortHost); err != nil {
+			return settingsError{err}
+		}
+	}
 
 	candidate, err := config.Check(s.cfg.ConfigPath, patch)
 	if err != nil {
@@ -312,6 +320,9 @@ func (s *Server) applySettings(ctx context.Context, user *store.User, patch conf
 	// it is turned on to watch something that is going wrong now, and a restart
 	// to pick it up would throw away the run it was meant to explain.
 	s.setDebugLogging(candidate.Debug)
+	// The port host only shapes a link the session page builds, on its next
+	// poll; nothing was built from it at startup that a restart would rebuild.
+	s.setPortHost(candidate.PortHost)
 	return nil
 }
 
@@ -366,6 +377,7 @@ func (s *Server) settingsSnapshot() (settingsResponse, error) {
 	}
 	running.Git.UserName, running.Git.UserEmail = s.sessions.GitIdentity()
 	running.Debug = s.debugLogging()
+	running.PortHost = s.currentPortHost()
 
 	return settingsResponse{
 		ConfigPath:         s.cfg.ConfigPath,
@@ -386,6 +398,7 @@ func settingsValuesOf(cfg *config.Config) settingsValues {
 		SecretKeySource: cfg.SecretKeySource,
 
 		PublicURL:     cfg.PublicURL,
+		PortHost:      cfg.PortHost,
 		InsecureHTTP:  cfg.InsecureHTTP,
 		DataDir:       cfg.DataDir,
 		WorkspaceRoot: cfg.WorkspaceRoot,
@@ -436,6 +449,7 @@ func environmentSettings() []string {
 	for _, shadowed := range []struct{ variable, key string }{
 		{"HEXAGON_ADDR", "addr"},
 		{"HEXAGON_PUBLIC_URL", "publicUrl"},
+		{"HEXAGON_PORT_HOST", "portHost"},
 		{"HEXAGON_INSECURE_HTTP", "insecureHttp"},
 		{"HEXAGON_DATA_DIR", "dataDir"},
 		{"HEXAGON_WORKSPACE_ROOT", "workspaceRoot"},
@@ -477,6 +491,7 @@ func (req settingsRequest) patch(current *config.Config) (config.Patch, error) {
 	patch := config.Patch{
 		Addr:          text(req.Addr, current.Addr),
 		PublicURL:     text(req.PublicURL, current.PublicURL),
+		PortHost:      text(req.PortHost, current.PortHost),
 		InsecureHTTP:  flag(req.InsecureHTTP, current.InsecureHTTP),
 		DataDir:       text(req.DataDir, current.DataDir),
 		WorkspaceRoot: text(req.WorkspaceRoot, current.WorkspaceRoot),
@@ -628,4 +643,25 @@ func checkPublicURL(raw string) error {
 		return fmt.Errorf("public URL %q: want an origin, with no path after the host", raw)
 	}
 	return nil
+}
+
+// checkPortHost refuses a port host no link could be built on.
+//
+// It is a bare host because the rest of the link is not the operator's to give:
+// the scheme is http, and the port is the one Docker picked when the container
+// started. A URL pasted here would otherwise come out as http://http://..., and
+// a port would be doubled, both on a link that only fails when someone clicks
+// it. An IPv6 address goes in without brackets, which the page adds.
+//
+// 0.0.0.0 is refused although it parses: it is the binding this setting exists
+// to translate, not a place a browser can go, and as the address the ports
+// dialogs propose it would bring back the very value it was meant to replace.
+func checkPortHost(raw string) error {
+	if ip := net.ParseIP(raw); ip != nil && ip.IsUnspecified() {
+		return fmt.Errorf("port host %q: want this machine's own name or address, not every interface", raw)
+	}
+	if raw == "" || net.ParseIP(raw) != nil || hostnamePattern.MatchString(raw) {
+		return nil
+	}
+	return fmt.Errorf("port host %q: want a host name or an address, as in hexagon.lan, with no scheme or port", raw)
 }

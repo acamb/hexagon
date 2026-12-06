@@ -25,6 +25,7 @@ type CredentialsMode = 'default' | 'none' | 'path'
 const form = reactive({
   addr: '',
   publicUrl: '',
+  portHost: '',
   insecureHttp: false,
   dataDir: '',
   workspaceRoot: '',
@@ -53,8 +54,8 @@ const form = reactive({
 const shadowed = computed(() => new Set(settings.value?.fromEnvironment ?? []))
 
 // A setting whose saved value the running process has not picked up. The three
-// the gate holds are applied on save, and so are the git identity and debug
-// logging, so none of those ever appear here.
+// the gate holds are applied on save, and so are the git identity, debug
+// logging and the port host, so none of those ever appear here.
 const waiting = computed(() => {
   const s = settings.value
   if (!s) return new Set<string>()
@@ -101,6 +102,7 @@ function fill(current: Settings) {
   const s = current.saved
   form.addr = s.addr
   form.publicUrl = s.publicUrl
+  form.portHost = s.portHost
   form.insecureHttp = s.insecureHttp
   form.dataDir = s.dataDir
   form.workspaceRoot = s.workspaceRoot
@@ -211,6 +213,7 @@ function update(): SettingsUpdate {
   const body: SettingsUpdate = {
     addr: form.addr,
     publicUrl: form.publicUrl,
+    portHost: form.portHost,
     insecureHttp: form.insecureHttp,
     dataDir: form.dataDir,
     workspaceRoot: form.workspaceRoot,
@@ -271,7 +274,8 @@ function message(e: unknown): string {
     <p class="intro">
       Hexagon's configuration file, edited from here. Most of it is read once when the server
       starts, so a change is saved now and in force at the next start; the GitHub sign-in
-      settings and the git identity are the exceptions and take effect immediately.
+      settings, the git identity, debug logging and the host for published ports are the
+      exceptions and take effect immediately.
     </p>
 
     <Notice v-if="error" kind="error" :message="error" class="alert" @dismiss="error = null" />
@@ -354,6 +358,24 @@ function message(e: unknown): string {
             </span>
             <span v-if="waiting.has('publicUrl')" class="hint waiting">
               Saved. Still serving <code>{{ settings.running.publicUrl }}</code> until a restart.
+            </span>
+          </label>
+
+          <label class="field">
+            <span>Host for published ports</span>
+            <input v-model="form.portHost" spellcheck="false" placeholder="the host of this page" />
+            <span class="hint">
+              <code>HEXAGON_PORT_HOST</code>. Where the links to a session's ports point when
+              they are published on every interface: this machine's name or address, with no
+              scheme and no port. Leave it empty when browsers reach this machine by the same
+              name as Hexagon. Set it when Hexagon is behind a proxy on another machine, or the
+              links open whatever that machine has on the same port. When it is an address, the
+              new-session and ports dialogs propose it in place of <code>0.0.0.0</code> as the
+              address to publish on, so it has to be one of this machine's own. It takes effect
+              as soon as it is saved.
+            </span>
+            <span v-if="shadowed.has('portHost')" class="hint env">
+              Set by <code>HEXAGON_PORT_HOST</code>, which wins over what is saved here.
             </span>
           </label>
 

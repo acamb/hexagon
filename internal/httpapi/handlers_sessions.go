@@ -3,6 +3,7 @@ package httpapi
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -52,6 +53,10 @@ type sessionResponse struct {
 	// each port because the UI has to warn about it whether or not anything is
 	// running yet.
 	PortAddress string `json:"portAddress"`
+	// PortHost is the host a browser reaches those ports on, which is not
+	// always PortAddress: see linkHost. Empty leaves the browser to use the
+	// host it reached Hexagon on.
+	PortHost string `json:"portHost"`
 	// Compose is whether this session is a project rather than a single
 	// container, which is a property of the image it came from.
 	Compose bool `json:"compose"`
@@ -72,7 +77,9 @@ type sessionPort struct {
 	Host      int `json:"host,omitempty"`
 }
 
-func newSessionResponse(s *store.Session, hostPorts map[int]int) sessionResponse {
+// newSessionResponse describes a session. portHost is the port host setting in
+// force, which decides where the links to its published ports point.
+func newSessionResponse(s *store.Session, hostPorts map[int]int, portHost string) sessionResponse {
 	ports := make([]sessionPort, 0, len(s.Ports))
 	for _, container := range s.Ports {
 		ports = append(ports, sessionPort{Container: container, Host: hostPorts[container]})
@@ -100,6 +107,7 @@ func newSessionResponse(s *store.Session, hostPorts map[int]int) sessionResponse
 		VSCode:          s.VSCode,
 		Ports:           ports,
 		PortAddress:     address,
+		PortHost:        linkHost(address, portHost),
 		Compose:         s.Compose,
 		ClaudeAccountID: s.ClaudeAccountID,
 		CreatedAt:       s.CreatedAt,
@@ -118,7 +126,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 
 	out := make([]sessionResponse, 0, len(sessions))
 	for _, session := range sessions {
-		out = append(out, newSessionResponse(session, s.sessions.PublishedPorts(r.Context(), session)))
+		out = append(out, newSessionResponse(session, s.sessions.PublishedPorts(r.Context(), session), s.currentPortHost()))
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -137,7 +145,67 @@ func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {
 // goes. They are never stored: Docker picks a new host port every time a
 // container starts.
 func (s *Server) writeSession(w http.ResponseWriter, r *http.Request, status int, found *store.Session) {
-	writeJSON(w, status, newSessionResponse(found, s.sessions.PublishedPorts(r.Context(), found)))
+	writeJSON(w, status, newSessionResponse(found, s.sessions.PublishedPorts(r.Context(), found), s.currentPortHost()))
+}
+
+// linkHost is where a browser reaches the ports a session publishes on address.
+//
+// A port bound to one address is reached on that address. One bound to every
+// interface names nowhere a browser can go — 0.0.0.0 is not a destination — so
+// it is reached on the configured port host, and with none configured on
+// nothing at all: the page then falls back to the host it reached Hexagon on.
+// That fallback is right only when Hexagon and its sessions answer on the same
+// name, and a proxy on another machine is exactly the deployment where they do
+// not, which is what the setting is for.
+func linkHost(address, configured string) string {
+	if ip := net.ParseIP(address); ip != nil && ip.IsUnspecified() {
+		return configured
+	}
+	return address
+}
+
+// setPortHost puts a port host in force. It is held apart from cfg, and applied
+// by a save without a restart, because nothing is built from it: it is read
+// each time a session is described, and the session page polls.
+func (s *Server) setPortHost(host string) {
+	s.portHost.Store(&host)
+}
+
+// currentPortHost reports the port host in force.
+func (s *Server) currentPortHost() string {
+	return *s.portHost.Load()
+}
+
+// sessionDefaultsResponse is what the session forms propose before anything has
+// been chosen in them.
+type sessionDefaultsResponse struct {
+	// PortAddress is the address the ports dialogs offer to publish on: see
+	// proposedPortAddress.
+	PortAddress string `json:"portAddress"`
+}
+
+// handleGetSessionDefaults answers the new-session dialog and the ports dialog
+// with what they should propose. It is asked rather than written into the page
+// because it follows the port host setting, which a save changes at once.
+func (s *Server) handleGetSessionDefaults(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, sessionDefaultsResponse{
+		PortAddress: proposedPortAddress(s.currentPortHost()),
+	})
+}
+
+// proposedPortAddress is the address published ports are offered on.
+//
+// A port host that is an address is the interface browsers already reach this
+// machine on, so binding that one alone serves them just as well as every
+// interface does, and keeps the ports off the others — a second network, a VPN.
+// A name cannot be bound, and is not resolved here for the reason checkPorts
+// refuses one, so a port host that is a name proposes what no port host does:
+// every interface, because a session's ports are wanted from another machine.
+func proposedPortAddress(portHost string) string {
+	if net.ParseIP(portHost) != nil {
+		return portHost
+	}
+	return "0.0.0.0"
 }
 
 type createSessionRequest struct {

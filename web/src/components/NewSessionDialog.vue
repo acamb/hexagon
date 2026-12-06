@@ -63,11 +63,14 @@ const vscode = ref(false)
 // the usual one — and, like the switch above, fixed when the container is
 // created.
 const ports = ref('')
-// Which host interface those ports bind. 0.0.0.0 by default because a Hexagon
-// on a remote machine is the case that needs published ports at all, and a port
-// on loopback there is reachable by nobody. What that costs is spelled out
-// under the field rather than assumed to be understood.
-const portAddress = ref('0.0.0.0')
+// Which host interface those ports bind. Off loopback by default because a
+// Hexagon on a remote machine is the case that needs published ports at all, and
+// a port on loopback there is reachable by nobody. What that costs is spelled
+// out under the field rather than assumed to be understood. 0.0.0.0 until the
+// server has said what to propose — the port host, when that is an address.
+const fallbackPortAddress = '0.0.0.0'
+const proposedPortAddress = ref(fallbackPortAddress)
+const portAddress = ref(fallbackPortAddress)
 // The TCP ports the chosen image declares with EXPOSE, offered as checkboxes
 // above the field. Read from the daemon each time the image changes.
 const imagePorts = ref<number[]>([])
@@ -282,7 +285,24 @@ function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e)
 }
 
-onMounted(() => load())
+// Asked apart from load(), which runs again to refresh the repositories and
+// fails the whole form when any of its requests does: a proposal that cannot be
+// read leaves 0.0.0.0, which is still a usable answer. It replaces the field
+// only while the field holds the fallback, so an address already typed stays.
+async function loadDefaults() {
+  try {
+    const { portAddress: proposed } = await api.sessions.defaults()
+    if (portAddress.value === fallbackPortAddress) portAddress.value = proposed
+    proposedPortAddress.value = proposed
+  } catch {
+    // See the comment above.
+  }
+}
+
+onMounted(() => {
+  load()
+  loadDefaults()
+})
 </script>
 
 <template>
@@ -473,7 +493,7 @@ onMounted(() => load())
 
             <label class="field">
               <span>On address</span>
-              <input v-model="portAddress" placeholder="0.0.0.0" :disabled="!publishedPorts.length" />
+              <input v-model="portAddress" :placeholder="proposedPortAddress" :disabled="!publishedPorts.length" />
             </label>
           </div>
           <p v-if="imagePortsError" class="hint">

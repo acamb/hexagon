@@ -30,6 +30,7 @@ import (
 type Patch struct {
 	Addr          *string
 	PublicURL     *string
+	PortHost      *string
 	InsecureHTTP  *bool
 	DataDir       *string
 	WorkspaceRoot *string
@@ -89,6 +90,7 @@ func (p Patch) fields() []patchField {
 	return []patchField{
 		{path: []string{"addr"}, value: p.Addr},
 		{path: []string{"publicUrl"}, value: p.PublicURL},
+		{path: []string{"portHost"}, value: p.PortHost},
 		{path: []string{"insecureHttp"}, value: p.InsecureHTTP},
 		{path: []string{"dataDir"}, value: p.DataDir},
 		{path: []string{"workspaceRoot"}, value: p.WorkspaceRoot},

@@ -18,6 +18,9 @@ const published = props.session.ports.map((p) => p.container)
 const seed = published.join(', ')
 const ports = ref(seed)
 const address = ref(props.session.portAddress)
+// What the server proposes in place of 0.0.0.0: the port host, when that is an
+// address. See loadDefaults.
+const proposedAddress = ref('0.0.0.0')
 const error = ref<string | null>(null)
 const saving = ref(false)
 // The TCP ports the session's image declares with EXPOSE, offered as
@@ -76,6 +79,23 @@ async function loadImagePorts() {
   }
 }
 
+// A session on every interface is offered the proposed address instead, the way
+// a new session is, so the dialog suggests the binding the server is set up
+// for. Only while the field still holds the seed: an address the user has typed
+// in the meantime stays. Not fatal to fail — the field keeps what the session
+// has, which is a binding that already works.
+async function loadDefaults() {
+  try {
+    const { portAddress: proposed } = await api.sessions.defaults()
+    proposedAddress.value = proposed
+    if (props.session.portAddress === '0.0.0.0' && address.value === props.session.portAddress) {
+      address.value = proposed
+    }
+  } catch {
+    // See the comment above.
+  }
+}
+
 async function save() {
   saving.value = true
   error.value = null
@@ -103,6 +123,7 @@ function onKeydown(event: KeyboardEvent) {
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
   loadImagePorts()
+  loadDefaults()
 })
 onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 </script>
@@ -136,7 +157,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
             <span>On address</span>
             <input
               v-model="address"
-              placeholder="0.0.0.0"
+              :placeholder="proposedAddress"
               :disabled="saving || !publishedPorts.length"
             />
           </label>
